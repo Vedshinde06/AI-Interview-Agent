@@ -1,0 +1,18 @@
+# FastAPI backend
+fastapi
+uvicorn
+python-multipart
+
+# Streamlit frontend
+streamlit
+requests
+
+# NLP / Resume parsing
+pdfplumber
+
+# AI / LLM integration
+langchain
+transformers
+torch
+accelerate # Optional, for faster model loading
+openrouter-python-sdk # For routing LLaMA/Cerebras models
