@@ -1,18 +1,14 @@
-# FastAPI backend
-fastapi
-uvicorn
-python-multipart
-
-# Streamlit frontend
-streamlit
-requests
-
-# NLP / Resume parsing
-pdfplumber
-
-# AI / LLM integration
-langchain
-transformers
-torch
-accelerate # Optional, for faster model loading
-openrouter-python-sdk # For routing LLaMA/Cerebras models
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+python-multipart==0.0.6
+pydantic==2.5.3
+langchain==0.1.4
+langchain-community==0.0.16
+langchain-core==0.1.14
+langchain-openai==0.0.5
+pypdf==3.17.4
+python-docx==1.1.0
+faiss-cpu==1.7.4
+sentence-transformers==2.3.1
+python-dotenv==1.0.0
+aiofiles==23.2.1
