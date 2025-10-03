@@ -3,7 +3,7 @@ Complete FastAPI Application with LangChain Integration
 File: app.py
 """
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -12,6 +12,13 @@ import tempfile
 import shutil
 from datetime import datetime
 import logging
+from contextlib import asynccontextmanager
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+# Load environment variables from .env file
+from dotenv import load_dotenv
+load_dotenv()  # This loads .env file
 
 # Import our LangChain bot
 from interview_bot_langchain import SmartInterviewBot
@@ -20,12 +27,81 @@ from interview_bot_langchain import SmartInterviewBot
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# ==================== Global Bot Instance ====================
+bot = None
+
+# ==================== Custom Middleware for Path Normalization ====================
+class PathNormalizationMiddleware(BaseHTTPMiddleware):
+    """Normalize paths by removing duplicate slashes"""
+    async def dispatch(self, request: Request, call_next):
+        # Normalize path by removing duplicate slashes
+        path = request.url.path
+        normalized_path = path.replace('//', '/')
+        
+        if path != normalized_path:
+            logger.warning(f"Normalized path from {path} to {normalized_path}")
+            # Create a new scope with normalized path
+            scope = dict(request.scope)
+            scope['path'] = normalized_path
+            request = Request(scope, receive=request.receive)
+        
+        response = await call_next(request)
+        return response
+
+# ==================== Lifespan Events ====================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Handle startup and shutdown"""
+    global bot
+
+    # ================= Startup =================
+    cerebras_key = os.getenv("CEREBRAS_API_KEY")
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+
+    if not cerebras_key and not openrouter_key:
+        logger.error("=" * 60)
+        logger.error("❌ ERROR: No API keys found!")
+        logger.error("=" * 60)
+        logger.error("Please create a .env file with at least one API key:")
+        logger.error("  CEREBRAS_API_KEY=your-key-here")
+        logger.error("  OR")
+        logger.error("  OPENROUTER_API_KEY=your-key-here")
+        logger.error("=" * 60)
+        bot = None
+    else:
+        try:
+            if cerebras_key:
+                logger.info("🚀 Initializing SmartInterviewBot with Cerebras...")
+                bot = SmartInterviewBot(provider="cerebras", model="llama3.1-70b")
+                logger.info("✅ Bot initialized successfully with Cerebras!")
+            elif openrouter_key:
+                logger.info("🚀 Initializing SmartInterviewBot with OpenRouter...")
+                bot = SmartInterviewBot(
+                    provider="openrouter",
+                    model="meta-llama/llama-3.1-70b-instruct"
+                )
+                logger.info("✅ Bot initialized successfully with OpenRouter!")
+        except Exception as e:
+            logger.error("=" * 60)
+            logger.error(f"❌ Failed to initialize bot: {e}")
+            logger.error("=" * 60)
+            bot = None
+
+    yield  # App runs here
+
+    # ================= Shutdown =================
+    logger.info("Shutting down...")
+
 # ==================== FastAPI App Setup ====================
 app = FastAPI(
     title="Smart Interview Prep Bot API",
     description="AI-powered interview preparation with LangChain integration",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=lifespan
 )
+
+# Add Path Normalization Middleware (BEFORE CORS)
+app.add_middleware(PathNormalizationMiddleware)
 
 # CORS Configuration
 app.add_middleware(
@@ -35,44 +111,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"]
 )
-
-# ==================== Global Bot Instance ====================
-# Initialize the bot once at startup
-# Choose your provider: "openai", "anthropic", or "ollama"
-bot = None
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize the bot when the server starts"""
-    global bot
-    try:
-        # Try Cerebras first (fastest!)
-        logger.info("Initializing SmartInterviewBot with Cerebras...")
-        bot = SmartInterviewBot(provider="cerebras", model="llama3.1-70b")
-        logger.info("✅ Bot initialized successfully with Cerebras!")
-    except Exception as e:
-        logger.warning(f"Failed to initialize Cerebras: {e}")
-        try:
-            # Fallback to OpenRouter if Cerebras not available
-            logger.info("Trying OpenRouter as fallback...")
-            bot = SmartInterviewBot(provider="openrouter", model="meta-llama/llama-3.1-70b-instruct")
-            logger.info("✅ Bot initialized with OpenRouter!")
-        except Exception as e2:
-            logger.warning(f"Failed to initialize OpenRouter: {e2}")
-            try:
-                # Last fallback to Ollama (local)
-                logger.info("Trying Ollama as final fallback...")
-                bot = SmartInterviewBot(provider="ollama", model="llama2")
-                logger.info("✅ Bot initialized with Ollama!")
-            except Exception as e3:
-                logger.error(f"Failed to initialize bot: {e3}")
-                logger.error("⚠️  Bot not initialized! API will return mock data.")
-                bot = None
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Cleanup when server shuts down"""
-    logger.info("Shutting down...")
 
 # ==================== Pydantic Models ====================
 class Question(BaseModel):
@@ -123,14 +161,10 @@ def cleanup_temp_file(filepath: str):
 def create_temp_file(file: UploadFile) -> str:
     """Save uploaded file to temporary location"""
     try:
-        # Create a temporary file with the same extension
         suffix = os.path.splitext(file.filename)[1]
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-        
-        # Copy uploaded file content to temp file
         shutil.copyfileobj(file.file, temp_file)
         temp_file.close()
-        
         logger.info(f"Created temp file: {temp_file.name}")
         return temp_file.name
     except Exception as e:
@@ -138,7 +172,6 @@ def create_temp_file(file: UploadFile) -> str:
         raise HTTPException(status_code=500, detail=f"Error processing file: {str(e)}")
 
 def get_mock_resume_data(filename: str) -> dict:
-    """Return mock data when bot is not available"""
     return {
         "filename": filename,
         "skills": ["Python", "FastAPI", "LangChain", "Machine Learning", "SQL", "Docker"],
@@ -156,47 +189,23 @@ def get_mock_resume_data(filename: str) -> dict:
     }
 
 def get_mock_interview_answer(question: str) -> dict:
-    """Return mock answer when bot is not available"""
     return {
         "answer": f"Here's a structured approach to answering: '{question}'\n\nKey points:\n1. Start with relevant experience\n2. Use specific examples\n3. Highlight measurable outcomes\n4. Connect to role requirements",
-        "key_points": [
-            "Start with a brief overview",
-            "Provide specific examples",
-            "Highlight achievements"
-        ],
-        "confidence_tips": [
-            "Use the STAR method",
-            "Maintain eye contact",
-            "Speak clearly and confidently"
-        ],
+        "key_points": ["Start with a brief overview","Provide specific examples","Highlight achievements"],
+        "confidence_tips": ["Use the STAR method","Maintain eye contact","Speak clearly and confidently"],
         "timestamp": datetime.now().isoformat()
     }
 
 def get_mock_career_recommendations(skills: List[str]) -> dict:
-    """Return mock recommendations when bot is not available"""
     return {
         "recommended_paths": [
-            {
-                "title": "Backend Engineer",
-                "match_percentage": 85.0,
-                "description": "Design and build server-side applications",
-                "required_skills": ["Python", "FastAPI", "SQL", "Docker"],
-                "your_matching_skills": 4
-            },
-            {
-                "title": "Machine Learning Engineer",
-                "match_percentage": 78.5,
-                "description": "Develop and deploy ML models",
-                "required_skills": ["Python", "Machine Learning", "TensorFlow", "MLOps"],
-                "your_matching_skills": 3
-            }
+            {"title": "Backend Engineer","match_percentage": 85.0,"description": "Design and build server-side applications","required_skills": ["Python","FastAPI","SQL","Docker"],"your_matching_skills": 4},
+            {"title": "Machine Learning Engineer","match_percentage": 78.5,"description": "Develop and deploy ML models","required_skills": ["Python","Machine Learning","TensorFlow","MLOps"],"your_matching_skills": 3}
         ],
-        "skill_gaps": ["Kubernetes", "CI/CD", "System Design", "GraphQL"],
-        "learning_resources": [
-            {"name": "LeetCode", "type": "Coding Practice", "url": "https://leetcode.com"},
-            {"name": "Coursera", "type": "Online Courses", "url": "https://coursera.org"}
-        ]
+        "skill_gaps": ["Kubernetes","CI/CD","System Design","GraphQL"],
+        "learning_resources": [{"name": "LeetCode","type": "Coding Practice","url": "https://leetcode.com"},{"name": "Coursera","type": "Online Courses","url": "https://coursera.org"}]
     }
+
 
 # ==================== API Routes ====================
 
@@ -236,6 +245,8 @@ async def parse_resume(
     Parse uploaded resume and extract skills, education, experience
     Supports: PDF, TXT, DOCX files
     """
+    logger.info(f"📄 Received resume upload: {file.filename}")
+    
     # Validate file type
     allowed_extensions = ['.pdf', '.txt', '.docx', '.doc']
     file_ext = os.path.splitext(file.filename)[1].lower()
@@ -254,7 +265,7 @@ async def parse_resume(
         
         # Parse with bot if available
         if bot:
-            logger.info(f"Parsing resume: {file.filename}")
+            logger.info(f"Parsing resume with bot: {file.filename}")
             result = bot.analyze_resume(temp_file_path)
             
             # Convert to expected format
@@ -281,6 +292,7 @@ async def parse_resume(
         if background_tasks and temp_file_path:
             background_tasks.add_task(cleanup_temp_file, temp_file_path)
         
+        logger.info(f"✅ Successfully parsed resume: {file.filename}")
         return response
         
     except Exception as e:
@@ -482,16 +494,3 @@ async def general_exception_handler(request, exc):
         "status_code": 500,
         "timestamp": datetime.now().isoformat()
     }
-
-# ==================== Main ====================
-if __name__ == "__main__":
-    import uvicorn
-    
-    # Run the server
-    uvicorn.run(
-        "app:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,  # Auto-reload on code changes
-        log_level="info"
-    )
